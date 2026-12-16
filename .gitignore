@@ -1,0 +1,5 @@
+build/
+build-linux/
+ext/
+*.vst3
+*.component

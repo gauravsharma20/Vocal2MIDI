@@ -1,0 +1,61 @@
+name: Build Mac plug-ins
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Get JUCE 8
+        run: git clone --depth 1 --branch 8.0.12 https://github.com/juce-framework/JUCE.git ext/JUCE
+
+      - name: Build AU and VST3
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64
+          cmake --build build --config Release --target Vocal2MIDI_AU Vocal2MIDI_VST3 core_test -j 3
+
+      - name: Note-logic tests
+        run: ./build/core_test
+
+      - name: Sign for local use and validate the Audio Unit
+        run: |
+          A=build/Vocal2MIDI_artefacts/Release
+          codesign --force --deep --sign - "$A/AU/Vocal2MIDI.component"
+          codesign --force --deep --sign - "$A/VST3/Vocal2MIDI.vst3"
+          mkdir -p dist ~/Library/Audio/Plug-Ins/Components
+          cp -R "$A/AU/Vocal2MIDI.component" ~/Library/Audio/Plug-Ins/Components/
+          killall -9 AudioComponentRegistrar 2>/dev/null || true
+          sleep 3
+          (auval -v aufx V2md Vc2m > dist/auval.txt 2>&1 && echo "AUVAL PASSED" >> dist/auval.txt) || echo "AUVAL FAILED" >> dist/auval.txt
+          tail -5 dist/auval.txt
+
+      - name: Package
+        run: |
+          A=build/Vocal2MIDI_artefacts/Release
+          ditto -c -k --norsrc --keepParent "$A/AU/Vocal2MIDI.component" dist/Vocal2MIDI-AU.zip
+          ditto -c -k --norsrc --keepParent "$A/VST3/Vocal2MIDI.vst3" dist/Vocal2MIDI-VST3.zip
+          echo "${GITHUB_SHA}" > dist/commit.txt
+
+      - name: Publish to the builds branch
+        run: |
+          cd dist
+          git init -q
+          git checkout -q -b builds
+          git config user.name "build bot"
+          git config user.email "actions@users.noreply.github.com"
+          git add .
+          git commit -q -m "Build of ${GITHUB_SHA::7}"
+          git push -q -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" builds
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Vocal2MIDI-mac
+          path: dist
